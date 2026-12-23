@@ -25,9 +25,9 @@ router.get('/', async (req, res) => {
 router.get('/meta/next-number', async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT invoice_number FROM invoices WHERE invoice_number ~ '^[0-9]+$' ORDER BY invoice_number::int DESC LIMIT 1`
+      `SELECT invoice_number FROM invoices WHERE invoice_number ~ '^[0-9]+$' ORDER BY invoice_number::numeric DESC LIMIT 1`
     );
-    const last = rows[0] ? parseInt(rows[0].invoice_number) : 0;
+    const last = rows[0] ? parseInt(rows[0].invoice_number, 10) : 0;
     res.json({ next: String(last + 1).padStart(4, '0') });
   } catch (err) {
     console.error(err);
@@ -52,9 +52,23 @@ router.post('/', async (req, res) => {
   try {
     const { invoice_number, customer_name, customer_address, date_of_issue,
             amount, description_html, item_name, ring_size, total_weight, metal,
-            item_image, status: bodyStatus } = req.body;
+            item_image, status: bodyStatus, allow_duplicate } = req.body;
 
     const status = bodyStatus || 'draft';
+
+    // Warn before creating a second invoice with a number that is already in use
+    // (two tabs open at once, or a save retried after a dropped connection).
+    if (invoice_number && !allow_duplicate) {
+      const dup = await pool.query(
+        'SELECT 1 FROM invoices WHERE invoice_number = $1 LIMIT 1', [invoice_number]
+      );
+      if (dup.rowCount > 0) {
+        return res.status(409).json({
+          error: `Invoice number ${invoice_number} is already used by another invoice.`,
+          code: 'DUPLICATE_NUMBER',
+        });
+      }
+    }
 
     const { rows } = await pool.query(
       `INSERT INTO invoices

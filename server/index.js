@@ -20,11 +20,13 @@ process.on('uncaughtException', (err) => {
   logtail.flush().finally(() => process.exit(1));
 });
 
+// A stray rejected promise is logged but must not take the whole site down.
 process.on('unhandledRejection', (reason) => {
   const message = reason instanceof Error ? reason.message : String(reason);
   const stack = reason instanceof Error ? reason.stack : undefined;
+  console.error('Unhandled rejection:', reason);
   logtail.error('Unhandled rejection', { error: message, stack });
-  logtail.flush().finally(() => process.exit(1));
+  logtail.flush().catch(() => {});
 });
 
 Sentry.init({
@@ -37,7 +39,22 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Security
-app.use(helmet());
+// Browser security policy. The defaults only allow connections back to this site,
+// which silently blocked the browser's error reports (Sentry + the MCCL error hub).
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      'connect-src': [
+        "'self'",
+        'https://*.sentry.io',
+        process.env.ERROR_HUB_URL || 'https://errors.buymediamonds.co.uk',
+      ],
+      'worker-src': ["'self'", 'blob:'],
+      'img-src': ["'self'", 'data:', 'blob:'],
+    },
+  },
+}));
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 app.set('trust proxy', 1);
@@ -81,6 +98,9 @@ app.use('/api/invoices', require('./routes/invoices'));
 
 // Health check
 app.get('/health', (_, res) => res.json({ status: 'ok', ts: new Date().toISOString() }));
+
+// Unknown API paths get a JSON 404 (never the HTML app page)
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // Serve React frontend
 const clientDist = path.join(__dirname, 'dist');

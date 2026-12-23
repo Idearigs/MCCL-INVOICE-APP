@@ -9,9 +9,34 @@ function formatDate(iso: string) {
 }
 
 function formatAmount(raw: string) {
-  const n = parseFloat((raw || '').replace(/[£,]/g, ''));
+  const n = parseFloat((raw || '').replace(/[£,\s]/g, ''));
   if (isNaN(n)) return raw || '';
   return n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+const BLOCKED_TAGS = 'script,style,iframe,object,embed,link,meta,base,form,input,button,textarea,select,svg,math,audio,video,source,template,noscript';
+
+/** Strip anything executable from the stored description before it is put on the page. */
+function sanitizeHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return '';
+  root.querySelectorAll(BLOCKED_TAGS).forEach(el => el.remove());
+  root.querySelectorAll('*').forEach(el => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      const value = attr.value.replace(/\s+/g, '').toLowerCase();
+      if (
+        name.startsWith('on') ||
+        name === 'srcdoc' ||
+        ((name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') &&
+          (value.startsWith('javascript:') || value.startsWith('vbscript:') || value.startsWith('data:text')))
+      ) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  });
+  return root.innerHTML;
 }
 
 export default function Preview() {
@@ -19,6 +44,7 @@ export default function Preview() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [record, setRecord] = useState<any>(null);
+  const [loadError, setLoadError] = useState('');
   const [downloading, setDownloading] = useState(false);
   const docRef = useRef<HTMLDivElement>(null);
   const outerRef = useRef<HTMLDivElement>(null);
@@ -63,7 +89,12 @@ export default function Preview() {
   const autoDownloadTriggered = useRef<boolean>(false);
 
   useEffect(() => {
-    if (id) api.getInvoice(id).then(setRecord).catch(console.error);
+    if (!id) return;
+    setLoadError('');
+    api.getInvoice(id).then(setRecord).catch((err: any) => {
+      console.error(err);
+      setLoadError(err?.message || 'This invoice could not be loaded.');
+    });
   }, [id]);
 
   useEffect(() => {
@@ -97,16 +128,38 @@ export default function Preview() {
           logging: false,
         });
         if (i > 0) pdf.addPage();
-        pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, 210, 297);
+        // Keep the page's proportions: a long description shrinks to fit instead of being squashed.
+        const naturalH = (canvas.height / canvas.width) * 210;
+        if (naturalH <= 297.5) {
+          pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, 210, naturalH);
+        } else {
+          const w = 210 * (297 / naturalH);
+          pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', (210 - w) / 2, 0, w, 297);
+        }
       }
 
       pdf.save(filename);
+    } catch (err) {
+      console.error(err);
+      alert('The PDF could not be created. Please try again, or use Print and choose "Save as PDF".');
     } finally {
-      docRef.current.style.transform = origTransform;
+      if (docRef.current) docRef.current.style.transform = origTransform;
       setDownloading(false);
     }
   };
 
+  if (loadError && !record) {
+    return (
+      <div style={{ padding: 40, textAlign: 'center' }}>
+        <div style={{ fontWeight: 700, marginBottom: 8 }}>Could not open this invoice</div>
+        <div style={{ marginBottom: 20 }}>{loadError}</div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+          <button className="btn btn-primary btn-sm" onClick={() => window.location.reload()}>Try again</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/')}>Back</button>
+        </div>
+      </div>
+    );
+  }
   if (!record) return <div style={{ padding: 40, textAlign: 'center' }}>Loading…</div>;
 
   const addressLines = (record.customer_address || '').split('\n').filter(Boolean);
@@ -136,7 +189,7 @@ export default function Preview() {
               <div className="inv-body">
                 <div className="inv-left">
                   <div className="inv-desc-label">Description :</div>
-                  <div className="inv-desc-html" dangerouslySetInnerHTML={{ __html: record.description_html || '' }} />
+                  <div className="inv-desc-html" dangerouslySetInnerHTML={{ __html: sanitizeHtml(record.description_html) }} />
                   <div className="inv-items">
                     {record.item_name && <div className="inv-item-row"><em>Item: {record.item_name}</em></div>}
                     {record.ring_size && <div className="inv-item-row"><em>Ring Size: {record.ring_size}</em></div>}

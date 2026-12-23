@@ -28,9 +28,11 @@ export default function Login() {
       try {
         const { token } = await api.login(ADMIN_EMAIL, next);
         setToken(token);
-        navigate('/');
-      } catch {
-        setError('Incorrect PIN');
+        const returnTo = sessionStorage.getItem('inv_return_to');
+        sessionStorage.removeItem('inv_return_to');
+        navigate(returnTo && returnTo.startsWith('/') ? returnTo : '/');
+      } catch (err: any) {
+        setError(err?.status === 401 ? 'Incorrect PIN' : (err?.message || 'Login failed, try again'));
         triggerShake();
         setPin('');
       } finally {

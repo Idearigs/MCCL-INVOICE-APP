@@ -1,6 +1,41 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { api } from './api';
+import { api, clearToken } from './api';
+
+const MAX_IMAGE_PX = 1400;
+
+/** Downscale a photo in the browser so invoices stay small and save quickly. */
+function resizeImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, MAX_IMAGE_PX / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) { reject(new Error('No canvas')); return; }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Unreadable image')); };
+    img.src = url;
+  });
+}
+
+function localToday(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const draftKey = (id?: string) => `inv_unsaved_${id || 'new'}`;
 
 function ItemImageUploader({ value, onChange }: { value: string; onChange: (src: string) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -10,9 +45,10 @@ function ItemImageUploader({ value, onChange }: { value: string; onChange: (src:
         onChange={e => {
           const file = e.target.files?.[0];
           if (!file) return;
-          const reader = new FileReader();
-          reader.onload = ev => onChange(ev.target?.result as string);
-          reader.readAsDataURL(file);
+          e.target.value = '';
+          resizeImage(file).then(onChange).catch(() => {
+            alert('This image could not be read. Please use a JPEG or PNG photo.');
+          });
         }} />
       {value ? (
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
@@ -33,11 +69,11 @@ function ItemImageUploader({ value, onChange }: { value: string; onChange: (src:
   );
 }
 
-const emptyData = {
+const makeEmptyData = () => ({
   invoiceNumber: '',
   customerName: '',
   customerAddress: '',
-  dateOfIssue: new Date().toISOString().split('T')[0],
+  dateOfIssue: localToday(),
   amount: '',
   descriptionHtml: '',
   itemName: '',
@@ -45,37 +81,78 @@ const emptyData = {
   totalWeight: '',
   metal: '',
   itemImage: '',
-};
+});
 
 export default function Editor() {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
-  const [data, setData] = useState({ ...emptyData });
+  const [data, setData] = useState(makeEmptyData);
   const [saving, setSaving] = useState(false);
+  // Until the invoice has loaded, saving is blocked so a blank form can never overwrite it.
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [existingStatus, setExistingStatus] = useState<'draft' | 'complete'>('draft');
   const editorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoaded(false);
+    setLoadError('');
+
+    const apply = (next: ReturnType<typeof makeEmptyData>) => {
+      setData(next);
+      if (editorRef.current) editorRef.current.innerHTML = next.descriptionHtml;
+    };
+
+    const fromRecord = (r: any) => ({
+      invoiceNumber: r.invoice_number || '',
+      customerName: r.customer_name || '',
+      customerAddress: r.customer_address || '',
+      dateOfIssue: r.date_of_issue ? r.date_of_issue.split('T')[0] : localToday(),
+      amount: r.amount || '',
+      descriptionHtml: r.description_html || '',
+      itemName: r.item_name || '',
+      ringSize: r.ring_size || '',
+      totalWeight: r.total_weight || '',
+      metal: r.metal || '',
+      itemImage: r.item_image || '',
+    });
+
+    // Work that was kept when a save failed because the login had expired.
+    let restored: any = null;
+    try {
+      const raw = sessionStorage.getItem(draftKey(id));
+      if (raw) restored = JSON.parse(raw);
+    } catch { restored = null; }
+    sessionStorage.removeItem(draftKey(id));
+
     if (id) {
       api.getInvoice(id).then(r => {
-        setData({
-          invoiceNumber: r.invoice_number || '',
-          customerName: r.customer_name || '',
-          customerAddress: r.customer_address || '',
-          dateOfIssue: r.date_of_issue ? r.date_of_issue.split('T')[0] : emptyData.dateOfIssue,
-          amount: r.amount || '',
-          descriptionHtml: r.description_html || '',
-          itemName: r.item_name || '',
-          ringSize: r.ring_size || '',
-          totalWeight: r.total_weight || '',
-          metal: r.metal || '',
-          itemImage: r.item_image || '',
-        });
-        if (editorRef.current) editorRef.current.innerHTML = r.description_html || '';
-      }).catch(console.error);
+        if (cancelled) return;
+        setExistingStatus(r.status === 'complete' ? 'complete' : 'draft');
+        if (restored?.data) {
+          apply({ ...makeEmptyData(), ...restored.data, itemImage: restored.imageDropped ? (r.item_image || '') : (restored.data.itemImage || '') });
+        } else {
+          apply(fromRecord(r));
+        }
+        setLoaded(true);
+      }).catch((err: any) => {
+        if (cancelled) return;
+        if (restored) { try { sessionStorage.setItem(draftKey(id), JSON.stringify(restored)); } catch { /* ignore */ } }
+        setLoadError(err?.message || 'This invoice could not be loaded.');
+      });
     } else {
-      api.nextNumber().then(({ next }) => setData(d => ({ ...d, invoiceNumber: next }))).catch(() => {});
-      if (editorRef.current) editorRef.current.innerHTML = '';
+      setExistingStatus('draft');
+      if (restored?.data) {
+        apply({ ...makeEmptyData(), ...restored.data });
+        if (restored.imageDropped) alert('Your invoice was restored, but the item image was too large to keep — please add it again.');
+      } else {
+        apply(makeEmptyData());
+        api.nextNumber().then(({ next }) => { if (!cancelled) setData(d => ({ ...d, invoiceNumber: next })); }).catch(() => {});
+      }
+      setLoaded(true);
     }
+    return () => { cancelled = true; };
   }, [id]);
 
   const set = (field: string, value: string) => setData(d => ({ ...d, [field]: value }));
@@ -101,24 +178,72 @@ export default function Editor() {
     status,
   });
 
+  /** Login expired mid-edit: keep what was typed, sign in again, then come back here. */
+  const keepWorkAndLogin = () => {
+    const key = draftKey(id);
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ data, imageDropped: false }));
+    } catch {
+      try {
+        sessionStorage.setItem(key, JSON.stringify({ data: { ...data, itemImage: '' }, imageDropped: true }));
+      } catch { /* nothing more we can do */ }
+    }
+    sessionStorage.setItem('inv_return_to', id ? `/edit/${id}` : '/new');
+    clearToken();
+    alert('Your login has expired. Enter your PIN again — what you typed has been kept.');
+    window.location.href = '/login';
+  };
+
   const handleSave = async (andPreview = false) => {
+    if (!loaded || saving) return;
     setSaving(true);
     try {
-      const status = andPreview ? 'complete' : 'draft';
+      // "Save Draft" on an invoice that is already complete must not turn it back into a draft.
+      const status = andPreview ? 'complete' : (id ? existingStatus : 'draft');
       let saved;
       if (id) {
         saved = await api.updateInvoice(id, payload(status));
       } else {
-        saved = await api.createInvoice(payload(status));
+        try {
+          saved = await api.createInvoice(payload(status));
+        } catch (err: any) {
+          if (err?.status === 409 && err?.code === 'DUPLICATE_NUMBER') {
+            const ok = window.confirm(`${err.message}\n\nSave another invoice with the same number anyway?`);
+            if (!ok) return;
+            saved = await api.createInvoice({ ...payload(status), allow_duplicate: true });
+          } else {
+            throw err;
+          }
+        }
       }
       if (andPreview) navigate(`/preview/${saved.id}`);
       else navigate('/');
     } catch (err: any) {
-      alert(err.message || 'Save failed');
+      if (err?.status === 401) { keepWorkAndLogin(); return; }
+      alert(err?.message || 'Save failed');
     } finally {
       setSaving(false);
     }
   };
+
+  if (loadError) {
+    return (
+      <div className="form-shell">
+        <main className="form-main">
+          <div className="section-card">
+            <div className="section-body" style={{ textAlign: 'center', padding: 32 }}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Could not open this invoice</div>
+              <div style={{ color: 'var(--grey)', marginBottom: 20 }}>{loadError}</div>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                <button className="btn btn-primary btn-sm" onClick={() => window.location.reload()}>Try again</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => navigate('/')}>Back</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="form-shell">
@@ -127,9 +252,9 @@ export default function Editor() {
           <div className="form-brand">McCulloch — <span>Invoice Manager</span></div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-ghost btn-sm" onClick={() => navigate('/')}>Cancel</button>
-            <button className="btn btn-ghost btn-sm" onClick={() => handleSave(false)} disabled={saving}>Save Draft</button>
-            <button className="btn btn-primary btn-sm" onClick={() => handleSave(true)} disabled={saving}>
-              {saving ? 'Saving…' : 'Save & Preview'}
+            <button className="btn btn-ghost btn-sm" onClick={() => handleSave(false)} disabled={saving || !loaded}>{id && existingStatus === 'complete' ? 'Save' : 'Save Draft'}</button>
+            <button className="btn btn-primary btn-sm" onClick={() => handleSave(true)} disabled={saving || !loaded}>
+              {saving ? 'Saving…' : !loaded ? 'Loading…' : 'Save & Preview'}
             </button>
           </div>
         </div>

@@ -48,13 +48,16 @@ export default function Dashboard() {
   const [dateTo, setDateTo] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const load = async () => {
     try {
       const data = await api.getInvoices();
       setRecords(data);
-    } catch (err) {
+      setLoadError('');
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || 'The invoices could not be loaded.');
     } finally {
       setLoading(false);
     }
@@ -67,8 +70,10 @@ export default function Dashboard() {
       await api.deleteInvoice(id);
       setDeleteConfirm(null);
       load();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setDeleteConfirm(null);
+      alert(err?.message || 'The invoice could not be deleted. Please try again.');
     }
   };
 
@@ -77,11 +82,19 @@ export default function Dashboard() {
     window.location.href = '/login';
   };
 
+  const q = search.trim().toLowerCase();
   const filtered = records.filter(r => {
+    const isoDate = (r.date_of_issue || '').split('T')[0];
+    const [yy, mm, dd] = isoDate.split('-');
+    // Dates can be searched the way they are written: 23/12/2026, 23 Dec 2026 or 2026-12-23
+    const dateForms = isoDate
+      ? [isoDate, `${dd}/${mm}/${yy}`, formatDate(r.date_of_issue).toLowerCase()]
+      : [];
     const matchesSearch =
-      (r.customer_name || '').toLowerCase().includes(search.toLowerCase()) ||
-      (r.date_of_issue || '').includes(search) ||
-      (r.invoice_number || '').includes(search);
+      !q ||
+      (r.customer_name || '').toLowerCase().includes(q) ||
+      (r.invoice_number || '').toLowerCase().includes(q) ||
+      dateForms.some(f => f.includes(q));
     const dateField = (r.date_of_issue || '').split('T')[0];
     const matchesFrom = !dateFrom || dateField >= dateFrom;
     const matchesTo = !dateTo || dateField <= dateTo;
@@ -158,6 +171,12 @@ export default function Dashboard() {
 
           {loading ? (
             <div className="dash-empty"><div style={{ color: 'var(--grey)' }}>Loading…</div></div>
+          ) : loadError && records.length === 0 ? (
+            <div className="dash-empty">
+              <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>Could not load invoices</div>
+              <div style={{ color: 'var(--grey)', marginBottom: 20 }}>{loadError} Your invoices are safe.</div>
+              <button className="btn btn-primary" onClick={() => { setLoading(true); load(); }}>Try again</button>
+            </div>
           ) : filtered.length === 0 ? (
             <div className="dash-empty">
               {records.length === 0 ? (
@@ -170,7 +189,7 @@ export default function Dashboard() {
               ) : (
                 <>
                   <div style={{ fontSize: 36, marginBottom: 8 }}>🔍</div>
-                  <div>No results for "{search}"</div>
+                  <div>{search.trim() ? `No results for "${search.trim()}"` : 'No invoices in this date range'}</div>
                 </>
               )}
             </div>
