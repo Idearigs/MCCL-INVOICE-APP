@@ -8,6 +8,12 @@ function formatDate(iso: string) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function formatAmount(raw: string) {
+  const n = parseFloat((raw || '').replace(/[£,\s]/g, ''));
+  if (isNaN(n)) return raw || '';
+  return n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 const IcEdit = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
@@ -191,7 +197,7 @@ export default function Dashboard() {
                         <td className="dash-cell-name">{r.customer_name || '—'}</td>
                         <td>{r.item_name || '—'}</td>
                         <td className="dash-cell-value">
-                          {r.amount ? `£${parseFloat(r.amount).toLocaleString('en-GB', { minimumFractionDigits: 2 })}` : '—'}
+                          {r.amount ? `£${formatAmount(r.amount)}` : '—'}
                         </td>
                         <td>{formatDate(r.date_of_issue)}</td>
                         <td><span className={`dash-badge ${r.status}`}>{r.status === 'complete' ? 'Complete' : 'Draft'}</span></td>
@@ -222,7 +228,7 @@ export default function Dashboard() {
                           </div>
                         </div>
                         <div className="dash-card-right">
-                          {r.amount && <div className="dash-card-amount">£{parseFloat(r.amount).toLocaleString('en-GB', { minimumFractionDigits: 2 })}</div>}
+                          {r.amount && <div className="dash-card-amount">£{formatAmount(r.amount)}</div>}
                           <span className={`dash-badge ${r.status}`}>{r.status === 'complete' ? 'Complete' : 'Draft'}</span>
                         </div>
                       </div>
